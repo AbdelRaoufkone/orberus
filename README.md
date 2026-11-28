@@ -340,15 +340,11 @@ Bug reports, ideas and pull requests are welcome. See
 
 ## Contributors
 
-Thanks to the people who made Orberus better:
-
-- [Aristide (el-hack)](https://github.com/el-hack): Codex CLI support,
-  through `orberus run --tool codex` and the `codex` shim
-  ([#36](https://github.com/Tz-dev0/orberus/pull/36),
-  [#38](https://github.com/Tz-dev0/orberus/pull/38)).
-
-Orberus is maintained by [Tz-dev0](https://github.com/Tz-dev0). Your name
-goes here when your first pull request is merged.
+<table>
+  <tr>
+    <td align="center"><a href="https://github.com/el-hack"><img src="https://github.com/el-hack.png?size=120" width="60" height="60" alt=""><br><sub>Aristide</sub></a></td>
+  </tr>
+</table>
 
 ## License
 
