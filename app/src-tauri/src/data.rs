@@ -14,7 +14,7 @@ use std::process::Command;
 use std::time::SystemTime;
 
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use orberus_core::config::{self, RuleSource};
 use orberus_core::desktop::{self, Running};
@@ -22,7 +22,7 @@ use orberus_core::disk;
 use orberus_core::ide::{self, State};
 use orberus_core::limits::{self, Capture, Source};
 use orberus_core::login;
-use orberus_core::paths::Env;
+use orberus_core::paths::{Env, ROOT_ENV};
 use orberus_core::pause;
 use orberus_core::purge;
 use orberus_core::resolve::{self, Reason};
@@ -30,6 +30,7 @@ use orberus_core::retention::{self, Retention};
 use orberus_core::rules;
 use orberus_core::sessions;
 use orberus_core::tool;
+use orberus_core::uninstall;
 use orberus_core::update;
 use orberus_core::usage::{self, Verdict};
 use orberus_core::view;
@@ -86,6 +87,7 @@ pub struct Overview {
     pub profiles: Vec<ProfileView>,
     pub rules: Vec<RuleView>,
     pub shim_installed: bool,
+    pub installed_tools: Vec<TerminalTool>,
     /// True while no profile reuses `~/.claude`: a new one may take it.
     pub can_reuse_login: bool,
     /// The terminal app chosen to open Claude Code in, by its name.
@@ -98,6 +100,28 @@ pub struct Overview {
     pub paused: bool,
     /// The version of this app, to show at the bottom of the window.
     pub version: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalTool {
+    Claude,
+    Codex,
+}
+
+impl TerminalTool {
+    const ALL: [Self; 2] = [Self::Claude, Self::Codex];
+
+    fn tool(self) -> &'static tool::Tool {
+        match self {
+            Self::Claude => &tool::CLAUDE,
+            Self::Codex => &tool::CODEX,
+        }
+    }
+
+    fn installed_shim(self, env: &Env) -> Option<PathBuf> {
+        uninstall::shim(env, self.tool()).filter(|path| path.is_file())
+    }
 }
 
 /// The disk space one profile takes, for the "Storage" lines.
@@ -429,10 +453,6 @@ pub fn usage(env: &Env) -> Result<UsageOverview> {
     })
 }
 
-fn shim_path(env: &Env) -> PathBuf {
-    orberus_core::tool::CLAUDE.shim_path(env)
-}
-
 pub fn overview(env: &Env) -> Result<Overview> {
     let loaded = config::load(env)?;
     let config = &loaded.config;
@@ -486,10 +506,15 @@ pub fn overview(env: &Env) -> Result<Overview> {
         })
         .collect();
 
+    let installed_tools: Vec<_> = TerminalTool::ALL
+        .into_iter()
+        .filter(|tool| tool.installed_shim(env).is_some())
+        .collect();
     Ok(Overview {
         profiles,
         rules,
-        shim_installed: shim_path(env).exists(),
+        shim_installed: installed_tools.contains(&TerminalTool::Claude),
+        installed_tools,
         can_reuse_login: config::native_profile(config).is_none(),
         terminal: terminal(env).map(|app| app_name(&app)),
         // Without a known program (which never happens in practice), the
@@ -612,7 +637,9 @@ pub fn remove_profile(env: &Env, name: &str, purge: bool) -> Result<()> {
     // under the same name must not start in the old one's folder. These
     // files may not exist, hence the ignored results.
     let _ = fs::remove_file(folder_note(env, name));
-    let _ = fs::remove_file(run_dir(env).join(format!("{name}.command")));
+    for tool in TerminalTool::ALL {
+        let _ = fs::remove_file(launcher_file(env, tool, name));
+    }
     Ok(())
 }
 
@@ -738,6 +765,14 @@ fn run_dir(env: &Env) -> PathBuf {
 
 fn folder_note(env: &Env, name: &str) -> PathBuf {
     run_dir(env).join(format!("{name}.folder"))
+}
+
+fn launcher_file(env: &Env, tool: TerminalTool, name: &str) -> PathBuf {
+    let file = match tool {
+        TerminalTool::Claude => format!("{name}.command"),
+        TerminalTool::Codex => format!("{name}.codex.command"),
+    };
+    run_dir(env).join(file)
 }
 
 /// Pauses Orberus, or ends the pause: the same as `orberus pause` and
@@ -1045,7 +1080,7 @@ fn set_terminal_in(env: &Env, app: Option<&str>, folders: &[PathBuf]) -> Result<
     fs::write(&note, app).with_context(|| format!("cannot write {}", note.display()))
 }
 
-/// The folder Claude Code was last opened in for this profile, if it still
+/// The folder last opened for this profile, if it still
 /// exists. The folder picker starts there, so reopening a project is quick.
 pub fn last_folder(env: &Env, name: &str) -> Option<PathBuf> {
     let text = fs::read_to_string(folder_note(env, name)).ok()?;
@@ -1053,42 +1088,51 @@ pub fn last_folder(env: &Env, name: &str) -> Option<PathBuf> {
     folder.is_dir().then_some(folder)
 }
 
-/// Writes the small script that starts Claude Code in a profile, from the
+/// Writes the small script that starts the tool in a profile, from the
 /// given project folder, and returns its path. macOS opens a `.command` file
 /// in a new terminal window.
 ///
-/// The script goes through the shim with an explicit choice, so a locked rule
-/// still has the last word, exactly as when the user types the command.
-pub fn write_launcher(env: &Env, name: &str, folder: &Path) -> Result<PathBuf> {
+/// Check locked rules before opening the terminal. The shim resolves again
+/// at launch, so changes made while the terminal opens also take effect.
+pub fn write_launcher(env: &Env, tool: TerminalTool, name: &str, folder: &Path) -> Result<PathBuf> {
     // The name ends up in a script: only accept what `orberus add` accepts.
     config::validate_name(name)?;
-    let config = config::load(env)?.config;
-    if !config.profiles.contains_key(name) {
+    let loaded = config::load(env)?;
+    if !loaded.config.profiles.contains_key(name) {
         bail!("unknown profile '{name}'");
     }
-    let shim = shim_path(env);
-    if !shim.exists() {
-        bail!("the claude shim is not installed yet: run `orberus setup` in a terminal");
-    }
+    let command = tool.tool().command;
+    let shim = tool.installed_shim(env).with_context(|| {
+        format!("the {command} shim is not installed: run `orberus setup --tool {command}` in a terminal")
+    })?;
 
     if !folder.is_dir() {
         bail!("{} is not a folder", folder.display());
     }
+    if !pause::is_paused(env) {
+        resolve::resolve(env, &loaded, folder, Some(name))?;
+    }
+
+    let root = std::path::absolute(&env.root)?;
+    let shim = std::path::absolute(shim)?;
+    let quote_path = |path: &Path| {
+        path.to_str()
+            .map(shell_quote)
+            .with_context(|| format!("cannot write a launcher for {}", path.display()))
+    };
+    let script = format!(
+        "#!/bin/sh\n\
+         # Written by Orberus.\n\
+         cd {folder} || exit 1\n\
+         {ROOT_ENV}={root} ORBERUS_PROFILE={name} exec {shim}\n",
+        folder = quote_path(folder)?,
+        root = quote_path(&root)?,
+        shim = quote_path(&shim)?,
+    );
 
     let dir = run_dir(env);
     fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    // Remembered for next time. Not being able to write it is not worth
-    // failing the launch, hence the ignored result.
-    let _ = fs::write(folder_note(env, name), folder.display().to_string());
-    let file = dir.join(format!("{name}.command"));
-    let script = format!(
-        "#!/bin/sh\n\
-         # Written by Orberus. Starts Claude Code with the '{name}' profile.\n\
-         cd {folder} || exit 1\n\
-         ORBERUS_PROFILE={name} exec {shim}\n",
-        folder = shell_quote(&folder.display().to_string()),
-        shim = shell_quote(&shim.display().to_string())
-    );
+    let file = launcher_file(env, tool, name);
     fs::write(&file, script).with_context(|| format!("cannot write {}", file.display()))?;
 
     #[cfg(unix)]
@@ -1097,6 +1141,8 @@ pub fn write_launcher(env: &Env, name: &str, folder: &Path) -> Result<PathBuf> {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755))
             .with_context(|| format!("cannot make {} executable", file.display()))?;
     }
+    // Remember the project after the launcher has been written successfully.
+    let _ = fs::write(folder_note(env, name), folder.display().to_string());
     Ok(file)
 }
 
@@ -1204,7 +1250,7 @@ mod tests {
         .unwrap();
 
         let overview = overview(&env).unwrap();
-        assert!(!overview.shim_installed);
+        assert!(overview.installed_tools.is_empty());
         // Paused and resumed from the window, as from the command.
         assert!(!overview.paused);
         set_paused(&env, true).unwrap();
@@ -1566,15 +1612,15 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
 
         // No shim yet: the error says what to do.
-        let error = write_launcher(&env, "work", &project)
+        let error = write_launcher(&env, TerminalTool::Claude, "work", &project)
             .unwrap_err()
             .to_string();
         assert!(error.contains("orberus setup"), "{error}");
         assert_eq!(last_folder(&env, "work"), None);
 
         fs::create_dir_all(env.bin_dir()).unwrap();
-        fs::write(shim_path(&env), "").unwrap();
-        let file = write_launcher(&env, "work", &project).unwrap();
+        fs::write(tool::CLAUDE.shim_path(&env), "").unwrap();
+        let file = write_launcher(&env, TerminalTool::Claude, "work", &project).unwrap();
         let script = fs::read_to_string(&file).unwrap();
         assert!(script.starts_with("#!/bin/sh\n"), "{script}");
         assert!(script.contains("/it'\\''s my app' || exit 1\n"), "{script}");
@@ -1589,9 +1635,63 @@ mod tests {
 
         // A missing folder, an unknown profile, and a name that could break
         // out of the script are all refused.
-        assert!(write_launcher(&env, "work", &project).is_err());
-        assert!(write_launcher(&env, "nobody", &env.home).is_err());
-        assert!(write_launcher(&env, "work; rm -rf ~", &env.home).is_err());
+        assert!(write_launcher(&env, TerminalTool::Claude, "work", &project).is_err());
+        assert!(write_launcher(&env, TerminalTool::Claude, "nobody", &env.home).is_err());
+        assert!(write_launcher(&env, TerminalTool::Claude, "work; rm -rf ~", &env.home).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn codex_launcher_works_with_only_the_codex_shim_and_respects_locks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let (_temp, env) = world();
+        let project = env.home.join("client's project");
+        fs::create_dir_all(&project).unwrap();
+        let mut config = config::load(&env).unwrap().config;
+        config.rules.push(Rule {
+            path: Some(project.display().to_string()),
+            git_remote: None,
+            profile: "work".into(),
+            locked: true,
+        });
+        config::save(&env, &config).unwrap();
+
+        fs::create_dir_all(env.bin_dir()).unwrap();
+        let binary = env.bin_dir().join("orberus");
+        fs::write(
+            &binary,
+            "#!/bin/sh\nprintf '%s\\n' \"$ORBERUS_PROFILE\" \"$ORBERUS_HOME\" \"$PWD\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(binary, tool::CODEX.shim_path(&env)).unwrap();
+        assert_eq!(
+            overview(&env).unwrap().installed_tools,
+            [TerminalTool::Codex]
+        );
+
+        let refused = write_launcher(&env, TerminalTool::Codex, "perso", &project).unwrap_err();
+        assert!(refused.to_string().contains("locked to profile 'work'"));
+        assert_eq!(last_folder(&env, "perso"), None);
+
+        let script = write_launcher(&env, TerminalTool::Codex, "work", &project).unwrap();
+        let result = Command::new("/bin/sh").arg(&script).output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap(),
+            format!("work\n{}\n{}\n", env.root.display(), project.display())
+        );
+
+        fs::write(tool::CLAUDE.shim_path(&env), "").unwrap();
+        let claude = write_launcher(&env, TerminalTool::Claude, "work", &project).unwrap();
+        assert_ne!(claude, script);
+        assert!(fs::read_to_string(&claude)
+            .unwrap()
+            .contains("/bin/claude'"));
+        assert!(fs::read_to_string(&script).unwrap().contains("/bin/codex'"));
+        remove_profile(&env, "work", false).unwrap();
+        assert!(!script.exists() && !claude.exists());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Orberus in the menu bar: an icon, and a small window under it
-//! that lists the profiles and starts Claude Code in one of them.
+//! that lists the profiles and starts Claude Code or Codex in one of them.
 //!
 //! This file only wires things to Tauri. What is shown and done lives in
 //! `data.rs`, on top of the core shared with the `orberus` CLI.
@@ -151,11 +151,12 @@ async fn remove_profile(name: String, purge: bool) -> Result<(), String> {
 /// puts this Dock-less app in the background: macOS then never brings the
 /// picker to the screen. So while the picker is open, the popover stays.
 ///
-/// `then_hide` says what becomes of the popover afterwards: hidden when the
-/// choice ends its job (a terminal opens), brought back to the front when
-/// the page still has a form to show.
-fn pick_folder(app: &AppHandle, title: &str, start: PathBuf, then_hide: bool) -> Option<PathBuf> {
-    app.state::<Picking>().0.store(true, Ordering::SeqCst);
+/// Restore focus so the page can show any error after the folder is chosen.
+fn pick_folder(app: &AppHandle, title: &str, start: PathBuf) -> Option<PathBuf> {
+    let picking = app.state::<Picking>();
+    if picking.0.swap(true, Ordering::SeqCst) {
+        return None;
+    }
     let picked = app
         .dialog()
         .file()
@@ -163,16 +164,10 @@ fn pick_folder(app: &AppHandle, title: &str, start: PathBuf, then_hide: bool) ->
         .set_directory(start)
         .blocking_pick_folder();
     if let Some(window) = app.get_webview_window(WINDOW) {
-        if then_hide {
-            let _ = window.hide();
-        } else {
-            // The picker took the focus: take it back before the popover
-            // is allowed to hide on losing it again.
-            let _ = window.show();
-            let _ = window.set_focus();
-        }
+        let _ = window.show();
+        let _ = window.set_focus();
     }
-    app.state::<Picking>().0.store(false, Ordering::SeqCst);
+    picking.0.store(false, Ordering::SeqCst);
     picked.and_then(|folder| folder.into_path().ok())
 }
 
@@ -184,11 +179,8 @@ async fn pick_rule_folder(
     // The title of the folder picker, written by the page in its language.
     title: String,
 ) -> Result<Option<data::RuleDraft>, String> {
-    if app.state::<Picking>().0.load(Ordering::SeqCst) {
-        return Ok(None);
-    }
     let env = Env::from_process().map_err(|error| format!("{error:#}"))?;
-    let picked = pick_folder(&app, &title, env.home.clone(), false);
+    let picked = pick_folder(&app, &title, env.home.clone());
     Ok(picked.map(|folder| data::rule_draft(&env, &folder)))
 }
 
@@ -221,25 +213,26 @@ fn remove_rule(
     run(|env| data::remove_rule(env, index, &shown))
 }
 
-/// Asks for a project folder, then opens a terminal window running Claude
-/// Code there with the given profile. Returns false when the user cancels.
+/// Asks for a project folder, then opens the tool there in a terminal.
+/// Returns false when the user cancels.
 ///
 /// `async` matters here: Tauri runs an async command off the main thread,
 /// and the folder picker would freeze the app if it waited on the main one.
 #[tauri::command]
-async fn open_claude(app: AppHandle, name: String, title: String) -> Result<bool, String> {
-    // A second click while the picker is open must not stack another one.
-    if app.state::<Picking>().0.load(Ordering::SeqCst) {
-        return Ok(false);
-    }
+async fn open_tool(
+    app: AppHandle,
+    tool: data::TerminalTool,
+    name: String,
+    title: String,
+) -> Result<bool, String> {
     let env = Env::from_process().map_err(|error| format!("{error:#}"))?;
     // Start where this profile was last used, or in the home folder.
     let start = data::last_folder(&env, &name).unwrap_or_else(|| env.home.clone());
-    let Some(folder) = pick_folder(&app, &title, start, true) else {
+    let Some(folder) = pick_folder(&app, &title, start) else {
         return Ok(false);
     };
     run(|env| {
-        let launcher = data::write_launcher(env, &name, &folder)?;
+        let launcher = data::write_launcher(env, tool, &name, &folder)?;
         match data::terminal(env) {
             // `open -a <app> <file>` hands the script to that app.
             Some(terminal) => open(&[
@@ -251,7 +244,16 @@ async fn open_claude(app: AppHandle, name: String, title: String) -> Result<bool
             None => open(&[launcher.as_os_str()]),
         }
     })?;
+    if let Some(window) = app.get_webview_window(WINDOW) {
+        let _ = window.hide();
+    }
     Ok(true)
+}
+
+/// Called by the existing profile button.
+#[tauri::command]
+async fn open_claude(app: AppHandle, name: String, title: String) -> Result<bool, String> {
+    open_tool(app, data::TerminalTool::Claude, name, title).await
 }
 
 /// `async`: finding the terminal apps reads the Applications folders.
@@ -468,6 +470,7 @@ fn main() {
             update,
             open_update_page,
             open_claude,
+            open_tool,
             open_config,
             set_quit_label,
             fit,
