@@ -47,7 +47,15 @@ orberus rule add --git-remote "github.com/acme/*" --profile work
 The pattern is compared with the repository's remote, written as
 `host/organisation/repository` in lower case, whatever the form of the URL
 (`git@github.com:Acme/Api.git` and `https://github.com/acme/api` both become
-`github.com/acme/api`). `*` stands for any text.
+`github.com/acme/api`). `*` stands for any text. A port is left out.
+
+If you use host aliases in `~/.ssh/config` to keep several accounts apart,
+as in `git@github-work:acme/api.git` with `Host github-work` and
+`HostName github.com`, the alias is replaced with its `HostName`, so
+`github.com/acme/*` matches. A pattern written with the alias,
+`github-work/acme/*`, keeps working. Only `~/.ssh/config` itself is read:
+an alias defined in a file it `Include`s, or in a `Match` block, is not
+followed.
 
 This kind of rule follows the repository wherever it is cloned. The remote is
 read from `.git/config` directly, without running `git`; worktrees and

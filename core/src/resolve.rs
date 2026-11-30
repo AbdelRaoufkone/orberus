@@ -56,7 +56,7 @@ pub fn resolve(
     explicit: Option<&str>,
 ) -> Result<Option<Resolution>> {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    let remotes = remotes_for(loaded, &cwd);
+    let remotes = remotes_for(env, loaded, &cwd);
     let applies = |rule: &Rule| rule_matches(env, rule, &cwd, &remotes);
 
     let locked = loaded
@@ -129,7 +129,7 @@ pub fn check_inherited(env: &Env, loaded: &Loaded, cwd: &Path, session: &str) ->
     if !loaded.rules().any(|(rule, _)| rule.locked) {
         return Ok(());
     }
-    let remotes = remotes_for(loaded, &cwd);
+    let remotes = remotes_for(env, loaded, &cwd);
     let locked = loaded
         .rules()
         .find(|(rule, _)| rule.locked && rule_matches(env, rule, &cwd, &remotes));
@@ -149,9 +149,9 @@ pub fn check_inherited(env: &Env, loaded: &Loaded, cwd: &Path, session: &str) ->
 }
 
 /// The remotes of the repository holding `cwd`, read only when a rule needs them.
-fn remotes_for(loaded: &Loaded, cwd: &Path) -> Vec<String> {
+fn remotes_for(env: &Env, loaded: &Loaded, cwd: &Path) -> Vec<String> {
     if loaded.rules().any(|(rule, _)| rule.git_remote.is_some()) {
-        git::remotes(cwd)
+        git::remotes(&env.home, cwd)
     } else {
         Vec::new()
     }
@@ -334,6 +334,24 @@ mod tests {
         let other = make_repo(&fx, "anywhere/mine", "https://github.com/me/mine.git");
         assert_eq!(profile_of(&fx, &repo.join("lib/src"), None).profile, "work");
         assert_eq!(profile_of(&fx, &other, None).profile, "perso");
+    }
+
+    #[test]
+    fn git_remote_rule_matches_through_an_ssh_alias() {
+        let fx = fixture(
+            vec![rule(None, Some("github.com/acme/*"), "work", true)],
+            vec![],
+        );
+        fs::create_dir_all(fx.env.home.join(".ssh")).unwrap();
+        fs::write(
+            fx.env.home.join(".ssh/config"),
+            "Host github-work\n  HostName github.com\n",
+        )
+        .unwrap();
+        let repo = make_repo(&fx, "code/app", "git@github-work:acme/app.git");
+        assert_eq!(profile_of(&fx, &repo, None).profile, "work");
+        let error = resolve(&fx.env, &fx.loaded, &repo, Some("perso")).unwrap_err();
+        assert!(error.to_string().contains("locked"), "{error}");
     }
 
     #[test]

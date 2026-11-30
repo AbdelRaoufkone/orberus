@@ -43,7 +43,7 @@ pub fn portable_path(env: &Env, folder: &Path) -> String {
 /// the folder itself.
 pub fn choices(env: &Env, folder: &Path) -> Vec<Choice> {
     let mut choices = Vec::new();
-    if let Some(remote) = git::remotes(folder).into_iter().next() {
+    if let Some(remote) = git::remotes(&env.home, folder).into_iter().next() {
         // `github.com/acme/app` gives the owner pattern `github.com/acme/*`.
         if let Some((owner, _)) = remote.rsplit_once('/') {
             choices.push(Choice {
