@@ -128,7 +128,7 @@ fn info(bundle: &Path) -> Option<String> {
         Ok(text) if text.contains("<plist") => Some(text),
         // A binary file: `plutil`, which ships with macOS, rewrites it.
         _ => {
-            let output = Command::new("plutil")
+            let output = Command::new("/usr/bin/plutil")
                 .args(["-convert", "xml1", "-o", "-"])
                 .arg(&file)
                 .output()
@@ -279,7 +279,7 @@ fn running_in(listing: &str, executable: &Path) -> Vec<Running> {
 /// `ps` and not `pgrep`: `pgrep` leaves out its own ancestors, so from a
 /// terminal inside Claude Desktop it would not see Claude Desktop.
 fn listing() -> Result<String> {
-    let output = Command::new("ps")
+    let output = Command::new("/bin/ps")
         // `ww`: never cut a line, the data folder is at its end.
         .args(["-axww", "-o", "pid=,args="])
         .output()
@@ -334,7 +334,9 @@ fn inside(pids: &[u32]) -> bool {
     if pids.is_empty() {
         return false;
     }
-    let table = Command::new("ps").args(["-axo", "pid=,ppid="]).output();
+    let table = Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid="])
+        .output();
     match table {
         Ok(output) if output.status.success() => started_by(
             &String::from_utf8_lossy(&output.stdout),
@@ -714,6 +716,16 @@ pub fn open_copies(env: &Env) -> Result<Vec<String>> {
 mod tests {
     use super::*;
     use crate::config::Profile;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn listing_shows_this_process() {
+        let pid = std::process::id().to_string();
+        let found = listing().unwrap();
+        assert!(found
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some(pid.as_str())));
+    }
 
     fn world() -> (tempfile::TempDir, Env, Config) {
         let temp = tempfile::tempdir().unwrap();
