@@ -150,13 +150,17 @@ fn rule_matches(env: &Env, rule: &Rule, cwd: &Path, remotes: &[String]) -> bool 
 /// A path rule covers its folder and everything below it. A trailing `/**`
 /// or `/*` is accepted and means the same thing.
 fn path_matches(env: &Env, pattern: &str, cwd: &Path) -> bool {
+    let base = rule_folder(env, pattern);
+    let base = base.canonicalize().unwrap_or(base);
+    cwd.starts_with(&base)
+}
+
+pub fn rule_folder(env: &Env, pattern: &str) -> PathBuf {
     let trimmed = pattern
         .trim_end_matches("/**")
         .trim_end_matches("/*")
         .trim_end_matches('/');
-    let base = env.expand_tilde(trimmed);
-    let base = base.canonicalize().unwrap_or(base);
-    cwd.starts_with(&base)
+    env.expand_tilde(trimmed)
 }
 
 fn find_repo_file(cwd: &Path) -> Option<(PathBuf, String)> {
@@ -328,6 +332,35 @@ mod tests {
         let found = profile_of(&fx, &project, None);
         assert_eq!(found.profile, "perso");
         assert!(matches!(found.reason, Reason::RepoFile(_)));
+    }
+
+    #[test]
+    fn rule_folder_drops_the_trailing_globs() {
+        let fx = fixture(vec![], vec![]);
+        let expected = fx.env.home.join("work");
+        assert_eq!(rule_folder(&fx.env, "~/work/**"), expected);
+        assert_eq!(rule_folder(&fx.env, "~/work/*"), expected);
+        assert_eq!(rule_folder(&fx.env, "~/work/"), expected);
+        assert_eq!(rule_folder(&fx.env, "/srv/app"), PathBuf::from("/srv/app"));
+    }
+
+    #[test]
+    fn a_rule_on_a_missing_folder_matches_once_it_is_created() {
+        let fx = fixture(vec![rule(Some("~/later"), None, "work", false)], vec![]);
+        let dir = fx.env.home.join("later/app");
+        assert!(!dir.exists());
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(profile_of(&fx, &dir, None).profile, "work");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_written_through_a_symlink_matches() {
+        let fx = fixture(vec![rule(Some("~/link"), None, "work", false)], vec![]);
+        let real = fx.env.home.join("real/project");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(fx.env.home.join("real"), fx.env.home.join("link")).unwrap();
+        assert_eq!(profile_of(&fx, &real, None).profile, "work");
     }
 
     #[test]
