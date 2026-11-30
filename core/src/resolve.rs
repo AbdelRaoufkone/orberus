@@ -56,12 +56,7 @@ pub fn resolve(
     explicit: Option<&str>,
 ) -> Result<Option<Resolution>> {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    let needs_git = loaded.rules().any(|(rule, _)| rule.git_remote.is_some());
-    let remotes = if needs_git {
-        git::remotes(&cwd)
-    } else {
-        Vec::new()
-    };
+    let remotes = remotes_for(loaded, &cwd);
     let applies = |rule: &Rule| rule_matches(env, rule, &cwd, &remotes);
 
     let locked = loaded
@@ -123,6 +118,43 @@ pub fn resolve(
         }
     }
     Ok(resolution)
+}
+
+/// A `claude` started from inside a running session keeps that session's
+/// account instead of resolving again. A locked rule still holds there: if
+/// one covers `cwd` and names another profile than `session`, this refuses,
+/// the same way it refuses an explicit choice of another profile.
+pub fn check_inherited(env: &Env, loaded: &Loaded, cwd: &Path, session: &str) -> Result<()> {
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    if !loaded.rules().any(|(rule, _)| rule.locked) {
+        return Ok(());
+    }
+    let remotes = remotes_for(loaded, &cwd);
+    let locked = loaded
+        .rules()
+        .find(|(rule, _)| rule.locked && rule_matches(env, rule, &cwd, &remotes));
+    if let Some((rule, source)) = locked {
+        if rule.profile != session {
+            bail!(
+                "refused: this folder is locked to profile '{}' by rule {} in {}, \
+                 but this claude was started from a session of profile '{session}'; \
+                 start it from a terminal outside that session",
+                rule.profile,
+                rule.describe(),
+                source.label()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The remotes of the repository holding `cwd`, read only when a rule needs them.
+fn remotes_for(loaded: &Loaded, cwd: &Path) -> Vec<String> {
+    if loaded.rules().any(|(rule, _)| rule.git_remote.is_some()) {
+        git::remotes(cwd)
+    } else {
+        Vec::new()
+    }
 }
 
 fn rule_matches(env: &Env, rule: &Rule, cwd: &Path, remotes: &[String]) -> bool {
@@ -346,6 +378,31 @@ mod tests {
         let fx = fixture(vec![], vec![]);
         let error = resolve(&fx.env, &fx.loaded, &fx.env.home, Some("ghost")).unwrap_err();
         assert!(error.to_string().contains("does not exist"), "{error}");
+    }
+
+    #[test]
+    fn inherited_session_is_refused_by_a_locked_rule() {
+        let fx = fixture(
+            vec![],
+            vec![rule(None, Some("github.com/acme/*"), "work", true)],
+        );
+        let repo = make_repo(&fx, "code/app", "https://github.com/acme/app.git");
+        let error = check_inherited(&fx.env, &fx.loaded, &repo.join("lib"), "perso").unwrap_err();
+        assert!(
+            error.to_string().contains("locked to profile 'work'"),
+            "{error}"
+        );
+        // A session of the locked profile itself goes through.
+        check_inherited(&fx.env, &fx.loaded, &repo, "work").unwrap();
+    }
+
+    #[test]
+    fn inherited_session_ignores_normal_rules_and_repo_files() {
+        let fx = fixture(vec![rule(Some("~/code"), None, "work", false)], vec![]);
+        let dir = fx.env.home.join("code/side");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(REPO_FILE), "work\n").unwrap();
+        check_inherited(&fx.env, &fx.loaded, &dir, "perso").unwrap();
     }
 
     #[test]

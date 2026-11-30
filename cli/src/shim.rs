@@ -25,10 +25,14 @@ pub(crate) fn shim(tool: &Tool, args: Vec<OsString>) -> Result<i32> {
     }
     // The marker belongs to Claude Code. Codex resolves its own account even
     // when it was started from inside a Claude session.
+    // The account is inherited, but a locked rule still holds.
     if tool == &CLAUDE && std::env::var_os(launch::SESSION_ENV).is_some() {
-        let config = config::load(&env)
-            .map(|loaded| loaded.config)
-            .unwrap_or_default();
+        let loaded = config::load(&env).ok();
+        if let (Some(loaded), Ok(session)) = (&loaded, std::env::var(launch::SESSION_ENV)) {
+            let cwd = std::env::current_dir().context("cannot read the current folder")?;
+            resolve::check_inherited(&env, loaded, &cwd, &session)?;
+        }
+        let config = loaded.map(|loaded| loaded.config).unwrap_or_default();
         let real = launch::find_real(&env, &config, tool)?;
         return launch::launch(tool, &real, Target::Passthrough, args);
     }
