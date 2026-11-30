@@ -252,6 +252,35 @@ mod tests {
     }
 
     #[test]
+    fn rule_folder_drops_the_trailing_globs() {
+        let fx = fixture(vec![], vec![]);
+        let expected = fx.env.home.join("work");
+        assert_eq!(rule_folder(&fx.env, "~/work/**"), expected);
+        assert_eq!(rule_folder(&fx.env, "~/work/*"), expected);
+        assert_eq!(rule_folder(&fx.env, "~/work/"), expected);
+        assert_eq!(rule_folder(&fx.env, "/srv/app"), PathBuf::from("/srv/app"));
+    }
+
+    #[test]
+    fn a_rule_on_a_missing_folder_matches_once_it_is_created() {
+        let fx = fixture(vec![rule(Some("~/later"), None, "work", false)], vec![]);
+        let dir = fx.env.home.join("later/app");
+        assert!(!dir.exists());
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(profile_of(&fx, &dir, None).profile, "work");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_written_through_a_symlink_matches() {
+        let fx = fixture(vec![rule(Some("~/link"), None, "work", false)], vec![]);
+        let real = fx.env.home.join("real/project");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(fx.env.home.join("real"), fx.env.home.join("link")).unwrap();
+        assert_eq!(profile_of(&fx, &real, None).profile, "work");
+    }
+
+    #[test]
     fn path_rule_covers_subfolders_only() {
         let fx = fixture(vec![rule(Some("~/work/**"), None, "work", false)], vec![]);
         let inside = fx.env.home.join("work/app/lib");
@@ -332,35 +361,6 @@ mod tests {
         let found = profile_of(&fx, &project, None);
         assert_eq!(found.profile, "perso");
         assert!(matches!(found.reason, Reason::RepoFile(_)));
-    }
-
-    #[test]
-    fn rule_folder_drops_the_trailing_globs() {
-        let fx = fixture(vec![], vec![]);
-        let expected = fx.env.home.join("work");
-        assert_eq!(rule_folder(&fx.env, "~/work/**"), expected);
-        assert_eq!(rule_folder(&fx.env, "~/work/*"), expected);
-        assert_eq!(rule_folder(&fx.env, "~/work/"), expected);
-        assert_eq!(rule_folder(&fx.env, "/srv/app"), PathBuf::from("/srv/app"));
-    }
-
-    #[test]
-    fn a_rule_on_a_missing_folder_matches_once_it_is_created() {
-        let fx = fixture(vec![rule(Some("~/later"), None, "work", false)], vec![]);
-        let dir = fx.env.home.join("later/app");
-        assert!(!dir.exists());
-        fs::create_dir_all(&dir).unwrap();
-        assert_eq!(profile_of(&fx, &dir, None).profile, "work");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_rule_written_through_a_symlink_matches() {
-        let fx = fixture(vec![rule(Some("~/link"), None, "work", false)], vec![]);
-        let real = fx.env.home.join("real/project");
-        fs::create_dir_all(&real).unwrap();
-        std::os::unix::fs::symlink(fx.env.home.join("real"), fx.env.home.join("link")).unwrap();
-        assert_eq!(profile_of(&fx, &real, None).profile, "work");
     }
 
     #[test]
