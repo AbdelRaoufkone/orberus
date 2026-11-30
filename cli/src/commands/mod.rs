@@ -87,6 +87,18 @@ pub(crate) fn pick_profile(
     Ok(names.swap_remove(index))
 }
 
+pub(crate) fn keychain_entry_not_found(ui: &Ui, name: &str, service: &str) {
+    ui.warning(&format!(
+        "The login of '{name}' was not found in the keychain: it may still be there"
+    ));
+    ui.detail(&format!(
+        "to remove it by hand: {}",
+        ui.command(&format!(
+            "security delete-generic-password -s \"{service}\""
+        ))
+    ));
+}
+
 /// Asks before a change that removes something. `--yes` skips the question;
 /// without a terminal there is nobody to ask, so `--yes` is required.
 pub(crate) fn confirmed(ui: &Ui, question: &str, yes: bool) -> Result<bool> {
