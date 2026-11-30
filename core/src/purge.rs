@@ -7,11 +7,11 @@
 //! never on the shim's path, so running other programs here is fine.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
+use sha2::{Digest, Sha256};
 
 use crate::config::{self, Config};
 use crate::launch::{self, Target};
@@ -88,28 +88,13 @@ pub fn codex_folder(env: &Env, name: &str) -> Result<Option<PathBuf>> {
 /// the first 8 hex digits of the SHA-256 of the folder's path. This is not a
 /// documented interface, so a future version may name it differently; the
 /// entry would then simply not be found.
-fn keychain_service(dir: &Path) -> Result<String> {
-    // `shasum` ships with macOS. Hashing by hand or adding a crate for one
-    // hash would be more code than this call.
-    let mut child = Command::new("/usr/bin/shasum")
-        .args(["-a", "256"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("cannot run `shasum`")?;
-    // `take` moves the pipe out of `child`, so it is closed when this block
-    // ends. `shasum` waits for that before it answers.
-    {
-        let mut input = child.stdin.take().context("cannot write to `shasum`")?;
-        input.write_all(dir.as_os_str().as_encoded_bytes())?;
-    }
-    let output = child.wait_with_output().context("`shasum` failed")?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let digest = text.split_whitespace().next().unwrap_or_default();
-    if !output.status.success() || digest.len() < 8 {
-        bail!("`shasum` gave no digest");
-    }
-    Ok(format!("Claude Code-credentials-{}", &digest[..8]))
+fn keychain_service(dir: &Path) -> String {
+    let digest = Sha256::digest(dir.as_os_str().as_encoded_bytes());
+    let prefix: String = digest[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("Claude Code-credentials-{prefix}")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -146,7 +131,7 @@ pub fn forget_login(dir: &Path) -> Result<Login> {
         return Ok(Login::None);
     }
     let signed_in = signed_in(dir);
-    let service = keychain_service(dir)?;
+    let service = keychain_service(dir);
     let status = Command::new("/usr/bin/security")
         .args(["delete-generic-password", "-s", &service])
         // On success `security` prints the entry it deleted: not needed.
@@ -252,13 +237,9 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn keychain_service_hashes_the_folder_path() {
         let dir = Path::new("/Users/someone/.orberus/profiles/work");
-        assert_eq!(
-            keychain_service(dir).unwrap(),
-            "Claude Code-credentials-a08725e3"
-        );
+        assert_eq!(keychain_service(dir), "Claude Code-credentials-a08725e3");
     }
 }
