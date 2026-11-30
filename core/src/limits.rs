@@ -349,13 +349,32 @@ pub enum Capture {
     Unknown(String),
 }
 
-/// Our status line is recognised by how its command ends, so it is still
-/// ours after the binary moved.
+/// Our status line is recognised by the exact command `enable` writes, with
+/// any path to an `orberus` program, so it is still ours after the binary
+/// moved.
 fn is_ours(status_line: &Value) -> bool {
     status_line
         .get("command")
         .and_then(Value::as_str)
-        .is_some_and(|command| command.trim_end().ends_with(&format!(" {COMMAND}")))
+        .and_then(program_of)
+        .is_some_and(|program| {
+            Path::new(&program)
+                .file_stem()
+                .is_some_and(|stem| stem == "orberus")
+        })
+}
+
+fn quote(program: &str) -> String {
+    format!("'{}'", program.replace('\'', r"'\''"))
+}
+
+fn program_of(command: &str) -> Option<String> {
+    let quoted = command.trim_end().strip_suffix(&format!(" {COMMAND}"))?;
+    let program = quoted
+        .strip_prefix('\'')?
+        .strip_suffix('\'')?
+        .replace(r"'\''", "'");
+    (quote(&program) == quoted).then_some(program)
 }
 
 pub fn capture(env: &Env, config: &Config, name: &str) -> Result<Capture> {
@@ -390,8 +409,7 @@ pub fn enable(env: &Env, config: &Config, name: &str, program: &Path) -> Result<
     // A file we cannot understand is never overwritten: `?` stops here.
     let mut found = settings::read(&file)?.unwrap_or_default();
     // Single quotes, so a space in the path does not cut the command.
-    let quoted = program.display().to_string().replace('\'', r"'\''");
-    let command = format!("'{quoted}' {COMMAND}");
+    let command = format!("{} {COMMAND}", quote(&program.display().to_string()));
 
     let mut ours = Map::new();
     match found.get(KEY) {
@@ -785,6 +803,39 @@ mod tests {
         disable(&env, &config, "perso").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), before);
         assert_eq!(previous_command(&env, "perso"), None);
+    }
+
+    #[test]
+    fn only_the_command_enable_writes_is_ours() {
+        let ours = |command: &str| is_ours(&serde_json::json!({ "command": command }));
+        assert!(ours("'/opt/my tools/orberus' statusline"));
+        assert!(ours("'/Users/me/it'\\''s/orberus' statusline"));
+        assert!(ours("'/moved/elsewhere/orberus' statusline  "));
+        assert!(!ours("npx ccusage statusline"));
+        assert!(!ours("bun x ccusage statusline"));
+        assert!(!ours("'/usr/local/bin/ccusage' statusline"));
+        assert!(!ours("/opt/orberus statusline"));
+        assert!(!ours("'/opt/orberus' statusline --compact"));
+    }
+
+    #[test]
+    fn a_status_line_ending_in_statusline_is_kept_and_put_back() {
+        let (_temp, env, config) = world();
+        let file = settings::file(&env, &config, "perso").unwrap();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let before = "{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"npx ccusage statusline\"\n  }\n}\n";
+        fs::write(&file, before).unwrap();
+        assert_eq!(capture(&env, &config, "perso").unwrap(), Capture::Off);
+
+        enable(&env, &config, "perso", Path::new("/bin/orberus")).unwrap();
+        assert_eq!(capture(&env, &config, "perso").unwrap(), Capture::On);
+        assert_eq!(
+            previous_command(&env, "perso").as_deref(),
+            Some("npx ccusage statusline")
+        );
+
+        disable(&env, &config, "perso").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
     }
 
     #[test]
