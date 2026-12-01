@@ -13,6 +13,7 @@ serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps the keys of a settings.json in their order when
 # we rewrite it. It only turns on `indexmap`, which `toml` already brings.
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
 toml = "0.8"
 
 [dev-dependencies]
