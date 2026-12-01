@@ -163,8 +163,9 @@ fn find_repo_file(cwd: &Path) -> Option<(PathBuf, String)> {
     for dir in cwd.ancestors() {
         let file = dir.join(REPO_FILE);
         if let Ok(text) = fs::read_to_string(&file) {
-            let name = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-            return Some((file, name.to_string()));
+            if let Some(name) = text.lines().map(str::trim).find(|line| !line.is_empty()) {
+                return Some((file, name.to_string()));
+            }
         }
     }
     None
@@ -328,6 +329,19 @@ mod tests {
         let found = profile_of(&fx, &project, None);
         assert_eq!(found.profile, "perso");
         assert!(matches!(found.reason, Reason::RepoFile(_)));
+    }
+
+    #[test]
+    fn empty_repo_file_falls_through_to_the_parent() {
+        let fx = fixture(vec![], vec![]);
+        let parent = fx.env.home.join("code/project");
+        let child = parent.join("sub");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(parent.join(REPO_FILE), "work\n").unwrap();
+        fs::write(child.join(REPO_FILE), "  \n\n").unwrap();
+        let found = profile_of(&fx, &child, None);
+        assert_eq!(found.profile, "work");
+        assert_eq!(found.reason, Reason::RepoFile(parent.join(REPO_FILE)));
     }
 
     #[test]
