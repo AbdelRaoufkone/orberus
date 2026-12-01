@@ -91,7 +91,7 @@ pub fn codex_folder(env: &Env, name: &str) -> Result<Option<PathBuf>> {
 fn keychain_service(dir: &Path) -> Result<String> {
     // `shasum` ships with macOS. Hashing by hand or adding a crate for one
     // hash would be more code than this call.
-    let mut child = Command::new("shasum")
+    let mut child = Command::new("/usr/bin/shasum")
         .args(["-a", "256"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -120,7 +120,7 @@ pub fn forget_login(dir: &Path) -> Result<bool> {
         return Ok(false);
     }
     let service = keychain_service(dir)?;
-    let status = Command::new("security")
+    let status = Command::new("/usr/bin/security")
         .args(["delete-generic-password", "-s", &service])
         // On success `security` prints the entry it deleted: not needed.
         .stdout(Stdio::null())
@@ -186,4 +186,18 @@ pub fn purge_profile(env: &Env, config: &mut Config, name: &str) -> Result<Purge
         desktop,
         codex,
     })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keychain_service_hashes_the_folder_path() {
+        let dir = Path::new("/Users/someone/.orberus/profiles/work");
+        assert_eq!(
+            keychain_service(dir).unwrap(),
+            "Claude Code-credentials-a08725e3"
+        );
+    }
 }
