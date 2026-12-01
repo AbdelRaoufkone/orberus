@@ -3,8 +3,9 @@
 use anyhow::{bail, Context, Result};
 use orberus_core::config::{self, Rule};
 use orberus_core::paths::Env;
+use orberus_core::resolve;
 use orberus_core::rules;
-use orberus_core::view::when;
+use orberus_core::view::{short_path, when};
 
 use crate::commands::{confirmed, pick_profile};
 use crate::ui::{Cell, Style, Ui};
@@ -74,8 +75,19 @@ pub(crate) fn rule_add(
         rule.profile,
         if locked { " (locked)" } else { "" }
     );
+    let folder = rule
+        .path
+        .as_deref()
+        .map(|path| resolve::rule_folder(env, path))
+        .filter(|folder| !folder.exists());
     rules::add(env, &mut config, rule)?;
     ui.success(&format!("Rule added: {summary}"));
+    if let Some(folder) = folder {
+        ui.warning(&format!(
+            "{} does not exist: the rule applies only once it does, check the spelling",
+            short_path(env, &folder)
+        ));
+    }
     Ok(0)
 }
 

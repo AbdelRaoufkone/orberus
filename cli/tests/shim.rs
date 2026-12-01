@@ -169,6 +169,21 @@ fn text(output: &Output) -> String {
 }
 
 #[test]
+fn rule_add_warns_when_the_folder_does_not_exist() {
+    let world = World::new();
+    let home = world.home.clone();
+    world.ok(&home, &["add", "work"]);
+    fs::create_dir_all(home.join("code")).unwrap();
+
+    let existing = world.ok(&home, &["rule", "add", "--path", "~/code", "-p", "work"]);
+    assert!(!existing.contains("does not exist"), "{existing}");
+
+    let missing = world.ok(&home, &["rule", "add", "--path", "~/cdoe/**", "-p", "work"]);
+    assert!(missing.contains("Rule added"), "{missing}");
+    assert!(missing.contains("~/cdoe does not exist"), "{missing}");
+}
+
+#[test]
 fn codex_run_uses_the_shared_rules_and_its_own_profile_directories() {
     let world = World::new();
     let home = &world.home;
