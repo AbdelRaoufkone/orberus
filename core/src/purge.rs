@@ -23,8 +23,8 @@ use crate::tool::{self, CODEX};
 pub struct Purged {
     /// The folder that was deleted.
     pub folder: PathBuf,
-    /// True when a login was found in the keychain and removed.
-    pub login: bool,
+    /// What happened to the login Claude Code kept in the keychain.
+    pub login: Login,
     /// How many of the user's rules went with the profile.
     pub rules: usize,
     /// True when the profile had its own Claude Desktop, whose data folder
@@ -112,13 +112,40 @@ fn keychain_service(dir: &Path) -> Result<String> {
     Ok(format!("Claude Code-credentials-{}", &digest[..8]))
 }
 
-/// Removes the login Claude Code stored in the macOS keychain for this
-/// config folder. Returns false when there was none. Does nothing on other
-/// systems, where the login lives inside the folder.
-pub fn forget_login(dir: &Path) -> Result<bool> {
-    if !cfg!(target_os = "macos") {
-        return Ok(false);
+#[derive(Debug, Clone, PartialEq)]
+pub enum Login {
+    None,
+    Removed,
+    NotFound { service: String },
+}
+
+fn signed_in(dir: &Path) -> bool {
+    fs::read_to_string(dir.join(".claude.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|state| {
+            state
+                .get("oauthAccount")
+                .is_some_and(|login| login.is_object())
+        })
+}
+
+fn outcome(removed: bool, signed_in: bool, service: String) -> Login {
+    match (removed, signed_in) {
+        (true, _) => Login::Removed,
+        (false, true) => Login::NotFound { service },
+        (false, false) => Login::None,
     }
+}
+
+/// Removes the login Claude Code stored in the macOS keychain for this
+/// config folder. Does nothing on other systems, where the login lives
+/// inside the folder.
+pub fn forget_login(dir: &Path) -> Result<Login> {
+    if !cfg!(target_os = "macos") {
+        return Ok(Login::None);
+    }
+    let signed_in = signed_in(dir);
     let service = keychain_service(dir)?;
     let status = Command::new("/usr/bin/security")
         .args(["delete-generic-password", "-s", &service])
@@ -128,9 +155,9 @@ pub fn forget_login(dir: &Path) -> Result<bool> {
         .status()
         .context("cannot run `security`")?;
     match status.code() {
-        Some(0) => Ok(true),
-        // 44 is "the item could not be found": nobody was logged in.
-        Some(44) => Ok(false),
+        Some(0) => Ok(outcome(true, signed_in, service)),
+        // 44 is "the item could not be found".
+        Some(44) => Ok(outcome(false, signed_in, service)),
         _ => bail!("cannot remove '{service}' from the keychain"),
     }
 }
@@ -188,10 +215,44 @@ pub fn purge_profile(env: &Env, config: &mut Config, name: &str) -> Result<Purge
     })
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_folder_with_an_oauth_account_is_signed_in() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join(".claude.json"),
+            r#"{"oauthAccount":{"emailAddress":"me@acme.test"}}"#,
+        )
+        .unwrap();
+        assert!(signed_in(temp.path()));
+    }
+
+    #[test]
+    fn a_folder_without_an_oauth_account_is_not_signed_in() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(!signed_in(temp.path()));
+        fs::write(temp.path().join(".claude.json"), r#"{"numStartups":3}"#).unwrap();
+        assert!(!signed_in(temp.path()));
+        fs::write(temp.path().join(".claude.json"), "not json").unwrap();
+        assert!(!signed_in(temp.path()));
+    }
+
+    #[test]
+    fn a_missing_entry_after_a_sign_in_is_reported() {
+        let service = "Claude Code-credentials-a08725e3".to_string();
+        assert_eq!(outcome(true, true, service.clone()), Login::Removed);
+        assert_eq!(outcome(true, false, service.clone()), Login::Removed);
+        assert_eq!(outcome(false, false, service.clone()), Login::None);
+        assert_eq!(
+            outcome(false, true, service.clone()),
+            Login::NotFound { service }
+        );
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn keychain_service_hashes_the_folder_path() {
         let dir = Path::new("/Users/someone/.orberus/profiles/work");

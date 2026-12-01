@@ -13,7 +13,7 @@ use orberus_core::tool;
 use orberus_core::view::{location, plan, short_path};
 
 use crate::commands::retention::ask_retention;
-use crate::commands::{account_cell, confirmed, pick_profile};
+use crate::commands::{account_cell, confirmed, keychain_entry_not_found, pick_profile};
 use crate::shim::run_tool;
 use crate::ui::{Cell, Style, Ui};
 
@@ -247,8 +247,10 @@ pub(crate) fn remove(
         let purged = purge::purge_profile(env, &mut config, &name)?;
         ui.success(&format!("Profile '{name}' removed"));
         ui.detail(&format!("deleted its Claude Code folder: {kept}"));
-        if purged.login {
-            ui.detail("removed its login from the keychain");
+        match &purged.login {
+            purge::Login::Removed => ui.detail("removed its login from the keychain"),
+            purge::Login::NotFound { service } => keychain_entry_not_found(ui, &name, service),
+            purge::Login::None => {}
         }
         if purged.desktop {
             ui.detail("deleted the data of its Claude Desktop");

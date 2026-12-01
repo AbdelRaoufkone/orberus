@@ -16,7 +16,7 @@ use orberus_core::tool;
 use orberus_core::uninstall::{self, Binary};
 use orberus_core::view::short_path;
 
-use crate::commands::confirmed;
+use crate::commands::{confirmed, keychain_entry_not_found};
 use crate::ui::Ui;
 
 /// Undoes `setup` and the install commands. Profiles stay unless `purge`.
@@ -210,8 +210,12 @@ pub(crate) fn uninstall_command(ui: &Ui, env: &Env, purge: bool, yes: bool) -> R
         for (name, dir) in &doomed {
             // The login first: its name in the keychain comes from the
             // folder's path, which is still known here.
-            if purge::forget_login(dir)? {
-                ui.success(&format!("Login of '{name}' removed from the keychain"));
+            match purge::forget_login(dir)? {
+                purge::Login::Removed => {
+                    ui.success(&format!("Login of '{name}' removed from the keychain"))
+                }
+                purge::Login::NotFound { service } => keychain_entry_not_found(ui, name, &service),
+                purge::Login::None => {}
             }
             // Folders under the data folder go with it below. One set by
             // hand elsewhere is deleted only if the usual checks allow it.
