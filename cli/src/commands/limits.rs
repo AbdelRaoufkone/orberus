@@ -16,6 +16,8 @@ use orberus_core::tool;
 use crate::commands::{pick_profile, Switch};
 use crate::ui::{Cell, Style, Ui};
 
+const CHAINED_ENV: &str = "ORBERUS_STATUSLINE_CHAINED";
+
 fn now() -> u64 {
     // A clock set before 1970 gives 0 rather than a crash.
     SystemTime::now()
@@ -48,7 +50,8 @@ pub(crate) fn statusline() -> Result<i32> {
     if let Some(profile) = &profile {
         let _ = limits::record(&env, profile, &input, now);
         // The status line the user had before ours keeps its place.
-        if let Some(command) = limits::previous_command(&env, profile) {
+        let chained = std::env::var_os(CHAINED_ENV).is_some();
+        if let Some(command) = limits::previous_command(&env, profile).filter(|_| !chained) {
             if run_previous(&command, &input) {
                 return Ok(0);
             }
@@ -67,6 +70,7 @@ fn run_previous(command: &str, input: &str) -> bool {
     let child = Command::new("sh")
         .arg("-c")
         .arg(command)
+        .env(CHAINED_ENV, "1")
         .stdin(Stdio::piped())
         .spawn();
     let Ok(mut child) = child else {

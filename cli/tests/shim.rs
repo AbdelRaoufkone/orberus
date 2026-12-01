@@ -1454,6 +1454,47 @@ fn uninstall_takes_the_wrapper_out_of_the_editors() {
 }
 
 #[test]
+fn a_previous_status_line_that_calls_orberus_does_not_loop() {
+    let world = World::new();
+    let home = world.home.clone();
+    world.ok(&home, &["add", "work"]);
+    let count = home.join("count");
+    let script = home.join("wrap.sh");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nn=$(cat '{count}' 2>/dev/null || echo 0)\necho $((n+1)) > '{count}'\n[ \"$n\" -lt 5 ] && exec '{ORBERUS}' statusline\n",
+            count = count.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(world.root.join("limits")).unwrap();
+    fs::write(
+        world.root.join("limits/work.statusline.json"),
+        format!(
+            r#"{{"type": "command", "command": "{}"}}"#,
+            script.display()
+        ),
+    )
+    .unwrap();
+
+    let mut child = world
+        .command(Path::new(ORBERUS), &home)
+        .arg("statusline")
+        .env("ORBERUS_SESSION", "work")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(fs::read_to_string(&count).unwrap().trim(), "1");
+    assert!(text(&output).contains("work"), "{}", text(&output));
+}
+
+#[test]
 fn a_pause_sets_every_rule_aside_until_resumed() {
     let world = World::new();
     let home = world.home.clone();
