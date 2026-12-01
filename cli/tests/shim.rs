@@ -501,11 +501,30 @@ fn full_flow_picks_the_account_from_the_folder() {
 
     // Inside a running session, the account is inherited, not resolved again.
     let output = world.shim(
+        &own_repo,
+        &[],
+        &[("ORBERUS_SESSION", "work"), ("CLAUDE_CONFIG_DIR", "/kept")],
+    );
+    assert_eq!(text(&output), "dir=/kept\nsession=work\nargs=\n");
+
+    // Except where a locked rule names another profile: an inherited
+    // session cannot get around it either.
+    let output = world.shim(
         &work_repo,
         &[],
         &[("ORBERUS_SESSION", "perso"), ("CLAUDE_CONFIG_DIR", "/kept")],
     );
-    assert_eq!(text(&output), "dir=/kept\nsession=perso\nargs=\n");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output).is_empty(), "claude must not start");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("locked to profile 'work'"));
+
+    // A session of the locked profile itself is inherited as usual.
+    let output = world.shim(
+        &work_repo,
+        &[],
+        &[("ORBERUS_SESSION", "work"), ("CLAUDE_CONFIG_DIR", "/kept")],
+    );
+    assert_eq!(text(&output), "dir=/kept\nsession=work\nargs=\n");
 
     // `orberus run` follows the same rules, and `use` pins a folder.
     let output = world.orberus(&work_repo, &["run", "--", "--resume"]);

@@ -24,7 +24,9 @@ None of this applies while Orberus is paused ([`orberus pause`](commands.md#paus
 `orberus rule list` shows the rules in the order they are checked.
 
 A `claude` started from inside a running session keeps that session's
-account: the choice is made once, at launch.
+account: the choice is made once, at launch. A locked rule still holds
+there: in a place it covers, a `claude` started from a session of another
+profile is refused.
 
 ## Rule types
 
